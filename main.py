@@ -1,73 +1,72 @@
 #!/usr/bin/env python3
-"""Ship the finished front page for make.fun news-image-20261127.
+"""Publish the finished front page as the competition deliverable.
 
-The repository holds the completed 1024x1024 front page as entry.png.
-This program copies it to $MAKEFUN_OUTPUT_DIR/entry.png (or
-/output/entry.png when the variable is unset), refusing to report
-success unless the source is a genuine 1024x1024 PNG and the copy
-holds exactly the same bytes. Standard library only; repeated runs
-write identical bytes.
+The entry image lives next to this script as ``entry.png``. This program
+places a copy of it in the output folder the competition harness
+provides (``$MAKEFUN_OUTPUT_DIR``, or ``/output`` when that variable is
+unset) and refuses to finish unless the copy is provably the same
+picture: a genuine PNG, exactly 1024 by 1024 pixels, byte for byte.
 
-    mkdir -p out && MAKEFUN_OUTPUT_DIR=out python3 main.py
+Standard library only; no network access is needed or used.
 """
 
+import hashlib
 import os
+import shutil
 import struct
 import sys
 from pathlib import Path
 
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
-PAGE_WIDTH = 1024
-PAGE_HEIGHT = 1024
+IHDR_TAG = b"IHDR"
+SIDE = 1024
+DEFAULT_OUTPUT = "/output"
 
 
-def read_png_size(path):
-    """Return (width, height) of the PNG at path, or raise ValueError."""
-    blob = path.read_bytes()
-    if blob[:8] != PNG_SIGNATURE:
-        raise ValueError(f"{path} does not start with a PNG signature")
-    if blob[12:16] != b"IHDR":
-        raise ValueError(f"{path} has no IHDR chunk where one is expected")
-    width, height = struct.unpack(">II", blob[16:24])
-    return width, height
+def abort(reason):
+    """Report a failure in plain language and stop with a non-zero status."""
+    print(f"main.py: {reason}", file=sys.stderr)
+    raise SystemExit(1)
 
 
-def fail(message):
-    print(f"error: {message}", file=sys.stderr)
-    return 1
+def fingerprint(png_path):
+    """Return the SHA-256 of a file after proving it is a 1024x1024 PNG.
+
+    Reads the 8-byte PNG signature and then the width and height stored
+    in the IHDR chunk (bytes 16..23 of the file). Anything that is not
+    a real PNG, or is the wrong size, is rejected here, before any
+    copy is attempted.
+    """
+    raw = png_path.read_bytes()
+    if raw[: len(PNG_SIGNATURE)] != PNG_SIGNATURE:
+        abort(f"{png_path} is not a PNG file (bad signature)")
+    if len(raw) < 24 or raw[12:16] != IHDR_TAG:
+        abort(f"{png_path} has no readable PNG header")
+    width, height = struct.unpack(">II", raw[16:24])
+    if (width, height) != (SIDE, SIDE):
+        abort(f"{png_path} is {width}x{height}, expected {SIDE}x{SIDE}")
+    return hashlib.sha256(raw).hexdigest()
 
 
 def main():
-    source = Path(__file__).resolve().parent / "entry.png"
-    if not source.is_file():
-        return fail(f"{source} is missing")
+    source_dir = os.environ.get("MAKEFUN_SOURCE_DIR") or str(
+        Path(__file__).resolve().parent
+    )
+    original = Path(source_dir) / "entry.png"
+    if not original.is_file():
+        abort(f"missing source image: {original}")
+    before = fingerprint(original)
 
-    try:
-        width, height = read_png_size(source)
-    except ValueError as exc:
-        return fail(str(exc))
-    if (width, height) != (PAGE_WIDTH, PAGE_HEIGHT):
-        return fail(f"entry.png is {width}x{height}, expected 1024x1024")
+    target_dir = Path(os.environ.get("MAKEFUN_OUTPUT_DIR", DEFAULT_OUTPUT))
+    target_dir.mkdir(parents=True, exist_ok=True)
+    target = target_dir / "entry.png"
+    shutil.copyfile(original, target)
 
-    destination_dir = Path(os.environ.get("MAKEFUN_OUTPUT_DIR") or "/output")
-    destination_dir.mkdir(parents=True, exist_ok=True)
-    destination = destination_dir / "entry.png"
-    payload = source.read_bytes()
-    destination.write_bytes(payload)
-    if destination.read_bytes() != payload:
-        return fail("copied bytes differ from entry.png")
-
-    try:
-        copied_width, copied_height = read_png_size(destination)
-    except ValueError as exc:
-        return fail(f"copied file failed validation: {exc}")
-    if (copied_width, copied_height) != (PAGE_WIDTH, PAGE_HEIGHT):
-        return fail("copied entry.png is not 1024x1024")
-
-    print(f"wrote {destination} "
-          f"({destination.stat().st_size} bytes, {width}x{height})")
-    return 0
+    after = fingerprint(target)
+    if before != after:
+        abort(f"copy mismatch: {target} differs from {original}")
+    print(f"wrote {target} ({SIDE}x{SIDE} PNG, sha256 {after})")
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()
